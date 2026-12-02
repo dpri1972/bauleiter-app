@@ -179,6 +179,8 @@ input[type=checkbox]{width:24px;height:24px;min-height:0;padding:0;flex:none;acc
 #pvFan svg{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
 .fanth{position:absolute;box-sizing:border-box;border:2px solid #fff;border-radius:9px;background:#cfd8dc;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.55);pointer-events:auto;cursor:pointer;touch-action:none}
 .fanth img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none;-webkit-user-drag:none}
+.fanth.schild{border:4px solid #ffc107;border-radius:11px;box-shadow:0 0 0 2px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.6);z-index:2}
+.fanlbl{position:absolute;transform:translateX(-50%);background:#ffc107;color:#000;font:700 12px/1.2 system-ui,sans-serif;padding:3px 8px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.5);pointer-events:none;z-index:3}
 .fanth.more{display:flex;align-items:center;justify-content:center;background:#37474f;color:#fff;font:700 18px system-ui,sans-serif}
 .cpin{position:absolute;width:0;height:0;z-index:3;transform:scale(var(--is,1));transform-origin:0 0;cursor:pointer}
 .cpin i{position:absolute;left:-15px;top:-15px;width:30px;height:30px;border-radius:50%;background:#0277bd;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.55);font:15px/26px system-ui,sans-serif;text-align:center;font-style:normal}
@@ -266,7 +268,13 @@ input[type=checkbox]{width:24px;height:24px;min-height:0;padding:0;flex:none;acc
 <style id="pageStyle"></style>
 <script>
 'use strict';
-const VERSION='1.9.2';
+const VERSION='1.10.0';
+/* Änderungen 1.10.0: 🤝 Gemeinsamer Ordner (OneDrive/SharePoint): automatischer Abgleich zwischen mehreren Laptops über daten-<Kürzel>.json + fotos/. Bestehende Daten und Export/Import bleiben unverändert. */
+/* Änderungen 1.9.3: 🏷️ Typenschild-Fotos – eigene Markierung im Foto (manuell, „Fotos aktualisieren“ ändert sie nie), zählen nicht als Seite
+   (Reihenfolge S, O, N, W, 4er-Block und Hinweise nur aus den Seitenfotos), Anzeige in der Mitte der Station mit gelbem Rahmen und
+   „Typenschild · Ident-Nr.“, Ident-Nr. im Foto eintragbar, Typenschild in hoher Auflösung (bis 3200 px, JPEG 92 %) aus dem Fotoordner,
+   Vorschlag „vielleicht Typenschild?“ bei Blöcken mit mehr als 4 Fotos (wird nie automatisch gesetzt). */
+const VERSION_NEU='Gemeinsamer Ordner: mehrere Laptops arbeiten automatisch im selben Datenbestand (Einstellungen)';
 /* ================= Hilfsfunktionen ================= */
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -315,17 +323,18 @@ const STORES=['projects','contacts','diary','defects','tasks','protocols','photo
 const DATA=['projects','contacts','diary','defects','tasks','protocols','plans','annots','photometa'];
 const DB_VER=4; /* v2: Store „plans“, v3: Store „annots“ (Zeichnungen/Reihen), v4: Store „photometa“ (Foto-GPS & Foto-Pins) ergänzt – bestehende Daten bleiben unverändert */
 let db;
+const SYNC={tombs:{},cfg:{},touch(){},tombAdd(){}}; /* Details siehe „Gemeinsamer Ordner“ weiter unten */
 function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('bauleiter-app',DB_VER);r.onupgradeneeded=()=>{const d=r.result;for(const s of STORES)if(!d.objectStoreNames.contains(s))d.createObjectStore(s,{keyPath:'id'})};
  r.onsuccess=()=>{const d=r.result;d.onversionchange=()=>{d.close();alert('Die Bauleiter-App wurde in einem anderen Fenster aktualisiert. Bitte diese Seite neu laden.')};res(d)};r.onerror=()=>rej(r.error);
  r.onblocked=()=>{const m=$('#main');if(m)m.innerHTML='<div class="card"><b>Datenbank-Update wartet …</b><br>Die Bauleiter-App ist noch in einem anderen Tab oder Fenster geöffnet. Bitte dort schließen – danach geht es hier automatisch weiter. Deine Daten bleiben erhalten.</div>'}})}
 function req(store,mode,fn){return new Promise((res,rej)=>{const t=db.transaction(store,mode);const r=fn(t.objectStore(store));let out;if(r)r.onsuccess=()=>{out=r.result};t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||new Error('Speichern abgebrochen (Speicher voll?)'))})}
 const dbAll=s=>req(s,'readonly',st=>st.getAll());
 const dbGet=(s,id)=>req(s,'readonly',st=>st.get(id));
-const dbPut=(s,o)=>req(s,'readwrite',st=>st.put(o));
-const dbDel0=(s,id)=>req(s,'readwrite',st=>st.delete(id));
+const dbPut=(s,o)=>{if(DATA.includes(s)&&o&&typeof o==='object')o.updatedAt=new Date().toISOString();SYNC.touch(s);return req(s,'readwrite',st=>st.put(o))};
+const dbDel0=(s,id)=>{if(DATA.includes(s)||s==='photos'){SYNC.tombAdd(s,id);SYNC.touch(s)}return req(s,'readwrite',st=>st.delete(id))};
 const dbDel=async(s,id)=>{await dbDel0(s,id);if(s==='photos'&&S.photometa.some(m=>m.id===id)){await dbDel0('photometa',id);S.photometa=S.photometa.filter(m=>m.id!==id)}};
-const dbClear=s=>req(s,'readwrite',st=>st.clear());
-const dbPutMany=(s,arr)=>req(s,'readwrite',st=>{arr.forEach(o=>st.put(o))});
+const dbClear=s=>{SYNC.touch(s);return req(s,'readwrite',st=>st.clear())};
+const dbPutMany=(s,arr)=>{SYNC.touch(s);return req(s,'readwrite',st=>{arr.forEach(o=>st.put(o))})};
 
 const S={projects:[],contacts:[],diary:[],defects:[],tasks:[],protocols:[],plans:[],annots:[],photometa:[],settings:{}};
 async function loadAll(){for(const s of DATA)S[s]=await dbAll(s);const m=await dbGet('meta','settings');S.settings=m?m.value:{}}
@@ -1075,7 +1084,8 @@ const sideOf=deg=>SEITEN[Math.floor((((deg%360)+360+45)%360)/90)];
 function trafoBearing(m,id){const pl=S.plans.find(isTrafoPlan)||trafoBase();const g=pl&&pageGeo(pl,1);const s=TRAFO_ST[id];if(!g||!s||!m.gps)return null;
  const T=g.T,X=s.x*g.W,Y=s.y*g.H,se=T[0]*X+T[1]*Y+T[2],sn=T[3]*X+T[4]*Y+T[5];const [pe,pn]=enu(+m.gps.lat,+m.gps.lon,g.o);const de=pe-se,dn=pn-sn;const d=Math.hypot(de,dn);if(d<1)return null;
  return {deg:(Math.atan2(de,dn)*180/Math.PI+360)%360,d}}
-const photoSide=m=>{if(!m)return '';if(m.seiteMan&&m.seite)return side4(m.seite);if((m.seiteQ==='block'||m.seiteQ==='order')&&m.seite)return side4(m.seite);const legacy=()=>m.seiteGrad!=null?sideOf(m.seiteGrad):side4(m.seite||'');if(!m.station)return legacy();const b=trafoBearing(m,m.station);return b?sideOf(b.deg):legacy()};
+const isSchild=m=>!!m&&hasTag(m,'schild');
+const photoSide=m=>{if(!m||isSchild(m))return '';if(m.seiteMan&&m.seite)return side4(m.seite);if((m.seiteQ==='block'||m.seiteQ==='order')&&m.seite)return side4(m.seite);const legacy=()=>m.seiteGrad!=null?sideOf(m.seiteGrad):side4(m.seite||'');if(!m.station)return legacy();const b=trafoBearing(m,m.station);return b?sideOf(b.deg):legacy()};
 function seiteSet(m){if((m.seiteQ==='block'||m.seiteQ==='order')&&!m.seiteMan)return false;if(m.seiteMan){if(m.seite&&!SEITEN.includes(m.seite)){m.seite=side4(m.seite);return true}return false}const b=m.station&&m.gps?trafoBearing(m,m.station):null;if(!b){if(m.seite&&!SEITEN.includes(m.seite)){m.seite=m.seiteGrad!=null?sideOf(m.seiteGrad):side4(m.seite);return true}return false}const s=sideOf(b.deg),g=Math.round(b.deg);if(m.seite===s&&m.seiteGrad===g)return false;m.seite=s;m.seiteGrad=g;m.seiteD=Math.round(b.d);return true}
 function trafoAutoTag(m){let ch=false;
  if(!hasTag(m,'trafo')&&!(m.tagsOff||[]).includes('trafo')&&TRAFO_ORDNER.test(m.ordner||'')){m.tags=[...(m.tags||[]),'trafo'];ch=true}
@@ -1110,7 +1120,7 @@ let TRAFO_BLK=null,TRAFO_DUP=new Map();
 async function trafoBloecke(){TRAFO_BLK=[];
  const pl=S.plans.find(isTrafoPlan)||trafoBase();const g=pl&&pageGeo(pl,1);if(!g)return 0;
  const tm=m=>{const s=String(m.taken||'').replace(/^(\d{4}):(\d\d):(\d\d)/,'$1-$2-$3').replace(' ','T');return Date.parse(s)};
- const L=S.photometa.filter(m=>hasTag(m,'trafo')&&m.gps&&m.taken&&!m.stationOff).map(m=>({m,t:tm(m),nn:trafoNearest(m)})).filter(x=>isFinite(x.t)).sort((a,b)=>a.t-b.t||((a.m.file||a.m.id)<(b.m.file||b.m.id)?-1:1));
+ const L=S.photometa.filter(m=>hasTag(m,'trafo')&&!isSchild(m)&&m.gps&&m.taken&&!m.stationOff).map(m=>({m,t:tm(m),nn:trafoNearest(m)})).filter(x=>isFinite(x.t)).sort((a,b)=>a.t-b.t||((a.m.file||a.m.id)<(b.m.file||b.m.id)?-1:1));
  /* v1.9.2: Dubletten (gleiche Aufnahmezeit + gleiche GPS-Position, z. B. Original und sortierte Kopie „W.1.7_S_2026….jpg“) nur einmal zählen */
  const dup=new Map(),seen=new Map(),L0=L.splice(0);
  for(const x of L0){const k=x.t+'|'+(+x.m.gps.lat).toFixed(6)+'|'+(+x.m.gps.lon).toFixed(6);const o=seen.get(k);
@@ -1143,11 +1153,17 @@ async function trafoBloecke(){TRAFO_BLK=[];
    cand=dist(cand);if(!cand.length)cand=dist(Object.keys(TRAFO_ST).filter(id=>!gang.includes(id)));
    st=cand.length?cand[0].id:null;hin=st?'Fotos lagen GPS-mäßig bei '+st0+' (dort schon ein Fotoblock) → nächste freie Station '+st+' – bitte prüfen':''}
   if(!st){continue}/* keine Station in Reichweite → Rückfall auf nächste Station */
-  if(sz>4)hin=(hin?hin+'; ':'')+sz+' Fotos in einem Block (erwartet 4) – bitte prüfen';
+  if(sz>4)hin=(hin?hin+'; ':'')+sz+' Fotos in einem Block (erwartet 4) – bitte prüfen (Typenschild dabei? Dann im Foto „🏷️ Typenschild“ anhaken)';
   if(sz<4)hin=(hin?hin+'; ':'')+'nur '+sz+' Foto'+(sz>1?'s':'')+' an der Station – Seiten fehlen';
   gang.push(st);const a=trafoNr(prev),bb=trafoNr(st);if(a&&bb&&a.ser===bb.ser&&a.i!==bb.i)dirn=Math.sign(bb.i-a.i);prev=st;
   b.items.forEach(x=>asg.set(x.m.id,st));TRAFO_BLK.push({ids:b.items.map(x=>x.m.id),st,hin})}
  for(const [d,o] of dup)if(asg.has(o))asg.set(d,asg.get(o));
+ /* v1.9.3: Typenschild-Fotos → Station des zeitlich nächsten Seitenblocks (≤ 150 s), zählen dort nicht als Seite */
+ for(const m of S.photometa){if(!hasTag(m,'trafo')||!isSchild(m)||m.stationOff||trafoManual(m)||!m.taken)continue;const t=tm(m);if(!isFinite(t))continue;let best=null;
+  for(const b of TRAFO_BLK){for(const id of b.ids){const q=pmOf(id),dt=q?Math.abs(tm(q)-t):1e12;if(dt<=TRAFO_PAUSE&&(!best||dt<best.dt))best={dt,st:b.st}}}
+  if(best)asg.set(m.id,best.st)}
+ /* v1.9.3: Vorschlag (nie automatisch): in Blöcken > 4 Fotos das Foto mit kürzestem Abstand (Zeit + Ort) zum Vorgänger */
+ const vor=new Set();for(const b of TRAFO_BLK){if(b.ids.length<=4)continue;let bx=null;for(let i=1;i<b.ids.length;i++){const a=pmOf(b.ids[i-1]),c=pmOf(b.ids[i]);if(!a||!c||!a.gps||!c.gps)continue;const dt=(tm(c)-tm(a))/1000,dd=Math.hypot((+c.gps.lat-a.gps.lat)*111320,(+c.gps.lon-a.gps.lon)*111320*Math.cos(+a.gps.lat*D2R));if(dt<=30&&dd<=3){const sc=dt+dd*5;if(!bx||sc<bx.sc)bx={sc,id:c.id}}}if(bx)vor.add(bx.id)}
  let n=0;
  for(const m0 of [...S.photometa]){if(!hasTag(m0,'trafo')||m0.stationOff||trafoManual(m0))continue;const m=clone(m0);let want=asg.get(m.id),q=null,ch=false;
   if(want){const s=TRAFO_ST[want],[px,py]=m.gps?geoToPlan(g,+m.gps.lat,+m.gps.lon):[0,0],mpp=g.mpp||Math.sqrt(Math.abs(g.T[0]*g.T[4]-g.T[1]*g.T[3]))||1;
@@ -1156,6 +1172,7 @@ async function trafoBloecke(){TRAFO_BLK=[];
   else if(m.stationQ==='block'){/* Block nicht mehr eindeutig → GPS-nächste Station wie in v1.8 */
    delete m.stationQ;const nn=trafoNearest(m);if(nn&&nn.d<=TRAFO_MAXD){m.station=nn.id;m.stationD=Math.round(nn.d)}else{delete m.station;delete m.stationD}ch=true}
   const dOf=dup.get(m.id)||null;if((m.trafoDup||null)!==dOf){if(dOf)m.trafoDup=dOf;else delete m.trafoDup;ch=true}
+  const sv=vor.has(m.id)&&!isSchild(m)&&!(m.tagsOff||[]).includes('schild');if(!!m.schildVorschlag!==sv){if(sv)m.schildVorschlag=true;else delete m.schildVorschlag;ch=true}
   if(ch){if(!m.seiteMan){delete m.seite;delete m.seiteGrad;delete m.seiteD}seiteSet(m);await pmSave(m);n++}}
  return n}
 /* ===== v1.8.2: Aufnahmeseite je 4er-Block aus Sonne + Reihenfolge (GPS-Peilung nur Rückfall/Zusatzinfo) =====
@@ -1242,9 +1259,18 @@ App.trafoSetup=async()=>{try{const n=await trafoApply();if(await trafoFirst()){t
 App.phTag=async(id,t,on)=>{const m=clone(pmOf(id)||{id});const tg=new Set(m.tags||[]),off=new Set(m.tagsOff||[]);if(on){tg.add(t);off.delete(t)}else{tg.delete(t);off.add(t)}m.tags=[...tg];m.tagsOff=[...off];if(!m.tagsOff.length)delete m.tagsOff;
  if(t==='trafo'&&on&&!m.station&&!m.stationOff){const n=trafoNearest(m);if(n&&n.d<=TRAFO_MAXD){m.station=n.id;m.stationD=Math.round(n.d)}}
  if(t==='trafo'&&on)seiteSet(m);
- await pmSave(m);pvPhotoPins();
+ if(t==='schild'){delete m.schildVorschlag;if(on){delete m.seite;delete m.seiteGrad;delete m.seiteD;delete m.seiteMan;BLK_KEYS.concat(['seiteN']).forEach(k=>delete m[k]);if(!m.hq){const hq=await schildHq(m);if(hq)m.hq=hq}}else if(m.hq){try{await dbDel('photos',m.hq)}catch(e){}photoCache.delete(m.hq);delete m.hq}}
+ await pmSave(m);if(t==='schild'){TRAFO_BLK=null;try{await trafoBloecke();await seiteBlockApply()}catch(e){console.warn(e)}const q=pmOf(id);
+  toast(on?'Als Typenschild markiert – zählt nicht als Seite'+(q&&q.hq?' · hohe Auflösung gespeichert':' · Original nicht im Fotoordner gefunden, normale Auflösung'):'Typenschild-Markierung entfernt');pvPhotoPins();if(PV&&(PV.phAll||[]).some(q=>q.m.id===id))photoPinPopup(id);return}
+ pvPhotoPins();
  if(t==='trafo'){toast(on?'Als Trafostation-Foto markiert'+(m.station?' · '+m.station:''):'Markierung entfernt – Foto erscheint nicht mehr auf dem Plan Trafostationen');if(on&&PV&&(PV.phAll||[]).some(q=>q.m.id===id))photoPinPopup(id)}
  else toast(on?'Als CCTV-Mastfoto markiert':'Markierung entfernt – Foto erscheint nicht mehr auf dem CCTV-Plan')};
+/* v1.9.3: Typenschild in hoher Auflösung – Original aus dem verbundenen Fotoordner neu einlesen (nur für Typenschilder, spart Speicher) */
+const SCHILD_MAX=3200,SCHILD_Q=0.92;
+async function schildHq(m){try{if(!m.file)return null;const dir=await faGet('dir');if(!dir)return null;let perm=await dir.queryPermission({mode:'read'});if(perm!=='granted')perm=await dir.requestPermission({mode:'read'});if(perm!=='granted')return null;
+ let f=null;for await(const {h,sub} of faWalk(dir,'')){if(h.name===m.file&&(!m.ordner||sub===m.ordner)){f=await h.getFile();break}}if(!f)return null;
+ const data=await fileToImage(f,SCHILD_MAX,SCHILD_Q);const id=m.id+'_hq';await dbPut('photos',{id,data,createdAt:new Date().toISOString(),hqOf:m.id});photoCache.set(id,data);return id}catch(e){console.warn('schildHq',e);return null}}
+App.phIdent=async(id,v)=>{const m=clone(pmOf(id)||{id});v=String(v||'').trim();if(v)m.identNr=v;else delete m.identNr;await pmSave(m);pvPhotoPins();toast(v?'Ident-Nr. '+v+' gespeichert':'Ident-Nr. entfernt')};
 App.phStation=async(id,v)=>{const m=clone(pmOf(id)||{id});if(v){m.station=v;delete m.stationOff;delete m.stationD}else{delete m.station;delete m.stationD;m.stationOff=true}delete m.stationQ;BLK_KEYS.forEach(k=>delete m[k]);TRAFO_BLK=null;if(!m.seiteMan){delete m.seite;delete m.seiteGrad;delete m.seiteD;seiteSet(m)}await pmSave(m);pvPhotoPins();toast(v?'Station '+v+' zugeordnet':'Stationszuordnung entfernt')};
 App.phSeite=async(id,v)=>{const m=clone(pmOf(id)||{id});if(v){m.seite=v;m.seiteMan=true;delete m.seiteGrad;delete m.seiteD}else{delete m.seiteMan;delete m.seite;delete m.seiteGrad;delete m.seiteD;seiteSet(m)}await pmSave(m);if(!v){await seiteBlockApply();const q=pmOf(id);if(q&&q.seite)m.seite=q.seite}pvPhotoPins();if(PV&&(PV.phAll||[]).some(q=>q.m.id===id))photoPinPopup(id);toast(v?'Aufnahmeseite '+v:'Aufnahmeseite: automatisch'+(m.seite?' ('+m.seite+')':''))};
 App.cctvSetup=async()=>{try{if(S.settings.cctvNur){const n=await cctvApply(false);toast(n?n+' Fotos neu als Mastfoto markiert':'CCTV-Plan ist schon eingerichtet');render();return}if(await cctvFirst()){toast('CCTV-Plan zeigt jetzt nur noch Mastfotos ('+cctvCount()+')');render()}else toast('Kein Plan mit „CCTV“ im Namen gefunden')}catch(e){alert('Abgebrochen, nichts geändert: '+(e&&e.message||e))}};
@@ -1273,7 +1299,7 @@ App.pickPhoto=cam=>{const inp=$(cam?'#fileCam':'#fileGal');inp.value='';const li
  const st=$('#photoStrip');st.innerHTML=photoStrip();hydratePhotos(st);toast(files.length+' Foto(s) hinzugefügt'+(g?` · ${g} mit Standort 📍`:''))};inp.click()};
 const pmBadge=id=>{const m=pmOf(id);return m&&(m.gps||(m.pins||[]).some(p=>!p.hidden))?`<span class="phgeo" title="${m.gps?'mit Standort':'im Plan verortet'}">📍</span>`:''};
 /* ---- Foto-Detail ---- */
-App.viewPhoto=async id=>{const d=await getPhoto(id);if(!d)return;const m=pmOf(id);const own=photoOwners();const ow=own.get(id);const pid=(m&&m.projectId)||(ow&&ow.pid)||(DRAFT&&DRAFT.projectId)||'';
+App.viewPhoto=async id=>{const m0=pmOf(id);const d=(m0&&m0.hq&&await getPhoto(m0.hq))||await getPhoto(id);if(!d)return;const m=m0;const own=photoOwners();const ow=own.get(id);const pid=(m&&m.projectId)||(ow&&ow.pid)||(DRAFT&&DRAFT.projectId)||'';
  const loc=photoLocs(id,pid,own);const info=[m&&m.taken?'Aufnahme '+fmtDT(m.taken):'',m&&m.gps?(m.gps.src==='geo'?'Standort bei Aufnahme':'GPS')+' '+fmtLL(m.gps.lat,m.gps.lon)+(m.gps.acc?' (±'+fmtM(m.gps.acc)+')':'')+(m.gps.dir!=null?' · Blickrichtung '+Math.round(m.gps.dir)+'°':''):'',ow?ow.label:'',m&&m.station?'Station '+m.station+(photoSide(m)?' · Aufnahmeseite '+photoSide(m):''):''].filter(Boolean);
  openModal(`<img class="big" src="${d}" alt="Foto">${info.length?`<p class="sm mut">${info.map(esc).join('<br>')}</p>`:''}${loc.length?`<div class="sect"><h3>📍 Lage im Plan</h3></div>${photoSnip(loc[0])}<div class="sm mut" style="margin-top:4px">${esc(loc[0].pl.name)}${loc[0].pl.pages.length>1?' · Seite '+loc[0].pg:''} · ${loc[0].src==='man'?'manuell gesetzt':'automatisch per GPS'}${loc.length>1?` · auch auf ${loc.length-1} weiteren Plan/Plänen`:''}</div>`:''}
  <div class="btnrow">${loc.length?`<button class="btn sm" onclick="App.closeModal();go('#/projekt/${loc[0].pl.projectId}/plan/${loc[0].pl.id}?s=${loc[0].pg}&ph=${id}')">Im Plan öffnen</button>`:''}${pid&&plansOf(pid).length?`<button class="btn sm sec" onclick="App.placerOpen('${id}','${pid}')">📍 Im Plan verorten</button>`:''}</div><div class="btnrow"><button class="btn blk" onclick="App.closeModal()">Schließen</button></div>`)};
@@ -1316,7 +1342,7 @@ function pvStations(){const v=PV;if(!v)return;let el=$('#pvSt');if(!el){el=docum
 function fanDirScreen(v,deg){const g=pageGeo(v.pl,1);if(!g)return null;const T=g.T,de=Math.sin(deg*Math.PI/180),dn=Math.cos(deg*Math.PI/180),det=T[0]*T[4]-T[1]*T[3];if(Math.abs(det)<1e-12)return null;
  const dX=(T[4]*de-T[1]*dn)/det,dY=(-T[3]*de+T[0]*dn)/det;return Math.atan2(dY,dX)}
 function fanPlace(v,f,off,cx,cy){const r=v.st.getBoundingClientRect(),W=r.width,H=r.height,T=f.T,n=f.tiles.length,m=T/2+4;let best=null;const gap=T+6;
- const R0=Math.max(T*0.95+20,T*1.12/(2*Math.sin(Math.PI/Math.max(n,3)))+12,(T+6)*1.15);
+ const R0=Math.max(T*0.95+20,(f.sch&&f.sch.length?f.TS/2+T/2+26:0),T*1.12/(2*Math.sin(Math.PI/Math.max(n,3)))+12,(T+6)*1.15);
  const cl=(x,y)=>[Math.min(Math.max(x,m),Math.max(m,W-m)),Math.min(Math.max(y,m),Math.max(m,H-m))];
  const sided=f.tiles.some(t=>t.ang!=null);
  for(const kf of [1,1.3,1.65,2]){const R=R0*kf;let raw;
@@ -1331,18 +1357,20 @@ function fanPlace(v,f,off,cx,cy){const r=v.st.getBoundingClientRect(),W=r.width,
   const c=ov*1000+cost+kf*5;if(!best||c<best.cost)best={pos,cost:c,R,ov};if(ov===0&&cost<1)break}
  return best}
 const fanSig=ps=>ps.map(p=>p.m.id+':'+photoSide(p.m)).join('|');
-function fanOpen(id,ps,x,y){const v=PV;fanClose(true);const r=v.st.getBoundingClientRect();const T=Math.round(Math.min(76,Math.max(52,r.width/6.5)));
+function fanOpen(id,ps0,x,y){const v=PV;fanClose(true);const r=v.st.getBoundingClientRect();const T=Math.round(Math.min(76,Math.max(52,r.width/6.5)));
+ const sch=id?ps0.filter(p=>isSchild(p.m)):[],ps=sch.length&&ps0.length>sch.length?ps0.filter(p=>!isSchild(p.m)):(sch.length=0,ps0);/* v1.9.3: Typenschild in die Mitte */
  const dirs={};for(const k of SEITEN){const a=fanDirScreen(v,SEITEN.indexOf(k)*90);if(a!=null)dirs[k]=a}
  const mk=p=>{const s=photoSide(p.m);return {id:p.m.id,side:s||null,ang:s&&dirs[s]!=null?dirs[s]:null}};
  const tiles=ps.length>8?[...ps.slice(0,7).map(mk),{more:ps.length-7}]:ps.map(mk);
- const f=v.fan={st:id,x,y,all:ps,T,tiles,off:0,dirs,sig:fanSig(ps)};const cx=v.tx+x*v.w*v.s,cy=v.ty+y*v.h*v.s;const base=tiles.length===1?-Math.PI/4:-Math.PI/2;
+ const f=v.fan={st:id,x,y,all:ps0,T,tiles,off:0,dirs,sig:fanSig(ps0),sch:sch.map(p=>p.m),TS:Math.round(T*1.45)};const cx=v.tx+x*v.w*v.s,cy=v.ty+y*v.h*v.s;const base=tiles.length===1?-Math.PI/4:-Math.PI/2;
  let best=null;for(let k=0;k<24;k++){const off=base+k*Math.PI/12;const c=fanPlace(v,f,off,cx,cy).cost+Math.abs(k>12?24-k:k)*0.5;if(!best||c<best.c-0.01)best={c,off}}f.off=best.off;
  let el=$('#pvFan');if(!el){el=document.createElement('div');el.id='pvFan';v.st.appendChild(el)}
- el.innerHTML='<svg></svg>'+tiles.map((t,i)=>t.more?`<div class="fanth more" data-k="+" style="width:${T}px;height:${T}px">+${t.more}</div>`:`<div class="fanth" data-k="${t.id}" style="width:${T}px;height:${T}px">${t.side?`<span class="sb">${t.side}</span>`:''}<img data-photo="${t.id}" alt="Foto ${i+1}" draggable="false"></div>`).join('');
+ el.innerHTML='<svg></svg>'+tiles.map((t,i)=>t.more?`<div class="fanth more" data-k="+" style="width:${T}px;height:${T}px">+${t.more}</div>`:`<div class="fanth" data-k="${t.id}" style="width:${T}px;height:${T}px">${t.side?`<span class="sb">${t.side}</span>`:''}<img data-photo="${t.id}" alt="Foto ${i+1}" draggable="false"></div>`).join('')+(f.sch||[]).map(m=>`<div class="fanth schild" data-k="${m.id}" style="width:${f.TS}px;height:${f.TS}px" title="Typenschild"><img data-photo="${m.hq||m.id}" alt="Typenschild" draggable="false"></div><div class="fanlbl">Typenschild${m.identNr?' · Ident-Nr. '+esc(m.identNr):''}</div>`).join('');
  hydratePhotos(el);fanLayout()}
 function fanLayout(){const v=PV,f=v&&v.fan;if(!f)return;const el=$('#pvFan');if(!el)return;const r=v.st.getBoundingClientRect();const cx=v.tx+f.x*v.w*v.s,cy=v.ty+f.y*v.h*v.s;
  if(cx<-30||cy<-30||cx>r.width+30||cy>r.height+30){fanClose();return}
- const {pos}=fanPlace(v,f,f.off,cx,cy),T=f.T;const ths=el.querySelectorAll('.fanth');
+ const {pos}=fanPlace(v,f,f.off,cx,cy),T=f.T;const ths=el.querySelectorAll('.fanth:not(.schild)');
+ el.querySelectorAll('.fanth.schild').forEach((t,i)=>{const o=i*(f.TS*0.25);t.style.left=(cx-f.TS/2+o)+'px';t.style.top=(cy-f.TS/2+o)+'px'});el.querySelectorAll('.fanlbl').forEach((t,i)=>{t.style.left=cx+'px';t.style.top=(cy+f.TS/2+6+i*(f.TS*0.25))+'px'});
  ths.forEach((t,i)=>{if(pos[i]){t.style.left=(pos[i][0]-T/2)+'px';t.style.top=(pos[i][1]-T/2)+'px'}});
  el.querySelector('svg').innerHTML=pos.map(p=>`<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${p[0].toFixed(1)}" y2="${p[1].toFixed(1)}" stroke="rgba(0,0,0,.55)" stroke-width="3"/><line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${p[0].toFixed(1)}" y2="${p[1].toFixed(1)}" stroke="#fff" stroke-width="1.5"/>`).join('')+`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9" fill="none" stroke="#fff" stroke-width="2"/><circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10.5" fill="none" stroke="rgba(0,0,0,.5)" stroke-width="1"/>`}
 function fanClose(keep){const v=PV;if(v)v.fan=null;const el=$('#pvFan');if(el)el.remove()}
@@ -1385,7 +1413,7 @@ function phListModal(ps){ps=ps.slice().sort((a,b)=>(a.m.taken||'').localeCompare
 App.phPop=id=>photoPinPopup(id);
 function photoPinPopup(id){const v=PV;const p=(v&&v.phAll||[]).find(q=>q.m.id===id);if(!p)return App.viewPhoto(id);const m=p.m,ow=p.ow;
  const srcTxt=p.src==='man'?'manuell im Plan gesetzt':p.src==='geo'?`automatisch – Handy-Standort bei Aufnahme${m.gps.acc?' (±'+fmtM(m.gps.acc)+')':''}`:`automatisch per Foto-GPS${m.gps.acc?' (±'+fmtM(m.gps.acc)+')':''}`;
- openModal(`<h3>📷 Foto</h3><img class="big" data-photo="${id}" alt="Foto" onclick="App.viewPhoto('${id}')"><p class="sm"><b>${esc(fmtDT(m.taken)||fmtD(ow.date)||'')}</b><br>Quelle: ${ow.href?`<a href="${ow.href}" onclick="App.closeModal()">${esc(ow.label)}</a>`:esc(ow.label)}<br><label class="sm">Thema <select onchange="App.phThema('${id}',this.value)">${opt(['','– ohne Thema –'],m.thema||'')}${THEMEN.map(x=>opt(x,m.thema||'')).join('')}</select></label>${m.thema&&!themaPasst(v.pl,m)?' <span class="sm mut">(passt nicht zu diesem Plan)</span>':''}<br><label class="cbl sm"><input type="checkbox" ${hasTag(m,'cctv')?'checked':''} onchange="App.phTag('${id}','cctv',this.checked)"> 📹 CCTV-Mastfoto${m.mast?' ('+esc(m.mast)+')':''}</label><br><label class="cbl sm"><input type="checkbox" ${hasTag(m,'trafo')?'checked':''} onchange="App.phTag('${id}','trafo',this.checked)"> 🔌 Trafostation</label>${hasTag(m,'trafo')?` <select class="pvsel" onchange="App.phStation('${id}',this.value)" aria-label="Station"><option value="">– Station wählen –</option>${Object.keys(TRAFO_ST).map(k=>opt([k,'Station '+k],m.station||'')).join('')}</select>${m.station&&m.stationD!=null?` <span class="sm mut">(automatisch${m.stationQ==='block'?' nach Zeitblock':''}, ca. ${m.stationD} m)</span>`:''}<br><label class="sm">Aufnahmeseite <select class="pvsel" onchange="App.phSeite('${id}',this.value)" aria-label="Aufnahmeseite">${opt(['',photoSide({...m,seiteMan:false})?'Auto ('+photoSide({...m,seiteMan:false})+')':'Auto'],m.seiteMan?side4(m.seite):'')}${SEITEN.map(k=>opt([k,k+' – '+SEITEN_NAME[k]],m.seiteMan?side4(m.seite):'')).join('')}</select></label> <span class="sm mut">${(()=>{const b=m.station&&m.gps?trafoBearing(m,m.station):null;return [b?`Standort ca. ${Math.round(b.d)} m ${SEITEN_ADV[sideOf(b.deg)]} der Station`:'',m.gps&&m.gps.dir!=null?`Blickrichtung ${Math.round(m.gps.dir)}° (${compass8(m.gps.dir)})`:'',m.seiteQ==='block'?`Seite aus Sonne${m.sonne?' ('+m.sonne[0]+'°/'+m.sonne[1]+'° hoch)':''} + Reihenfolge: Foto ${m.seiteNr}/4 ${ANSICHT[(m.seiteNr||1)-1]}, Vorderseite nach ${m.seiteFront}, Sicherheit ${m.seiteConf}${m.seiteDreh&&m.seiteDreh!=='0'?' · Station gedreht '+String(m.seiteDreh).replace('s','° gespiegelt').replace(/^(\d+)$/,'$1°'):''}`:m.seiteQ==='order'?`Seite aus Reihenfolge abgeleitet (${m.seiteQuelle==='Einstellung'?'Einstellung der Station':'Standard S, O, N, W'}): Foto ${m.seiteNr}/${m.seiteN||4}, Start ${m.seiteStart}, ${DIRNAME[m.seiteDir]}${m.seiteConf?' · Licht unsicher ('+m.seiteConf+')':''}`:'',m.trafoDup?'Doppelt (gleiche Aufnahme wie ein anderes Foto) – auf dem Plan nur einmal gezeigt':'',m.trafoHinweis?'⚠ '+m.trafoHinweis:'',m.seiteGps&&m.seiteQ&&!m.seiteMan?`GPS-Seite: ${m.seiteGps}${m.seiteGps!==m.seite?' – weicht von der Reihenfolge-Seite ab (GPS ist ungenau, Seite bleibt)':' ✓ passt'}`:''].filter(Boolean).map(esc).join(' · ')})()}</span>${m.station?reiUi(m):''}`:''}<br><span class="mut">Position: ${esc(srcTxt)}${m.gps&&m.gps.dir!=null?' · Blickrichtung '+Math.round(m.gps.dir)+'°':''}</span></p>
+ openModal(`<h3>📷 Foto</h3><img class="big" data-photo="${m.hq||id}" alt="Foto" onclick="App.viewPhoto('${id}')"><p class="sm"><b>${esc(fmtDT(m.taken)||fmtD(ow.date)||'')}</b><br>Quelle: ${ow.href?`<a href="${ow.href}" onclick="App.closeModal()">${esc(ow.label)}</a>`:esc(ow.label)}<br><label class="sm">Thema <select onchange="App.phThema('${id}',this.value)">${opt(['','– ohne Thema –'],m.thema||'')}${THEMEN.map(x=>opt(x,m.thema||'')).join('')}</select></label>${m.thema&&!themaPasst(v.pl,m)?' <span class="sm mut">(passt nicht zu diesem Plan)</span>':''}<br><label class="cbl sm"><input type="checkbox" ${hasTag(m,'cctv')?'checked':''} onchange="App.phTag('${id}','cctv',this.checked)"> 📹 CCTV-Mastfoto${m.mast?' ('+esc(m.mast)+')':''}</label><br><label class="cbl sm"><input type="checkbox" ${hasTag(m,'trafo')?'checked':''} onchange="App.phTag('${id}','trafo',this.checked)"> 🔌 Trafostation</label> <label class="cbl sm"><input type="checkbox" ${isSchild(m)?'checked':''} onchange="App.phTag('${id}','schild',this.checked)"> 🏷️ Typenschild</label>${isSchild(m)?` <label class="sm">Ident-Nr. <input class="pvsel" style="width:8em" value="${esc(m.identNr||'')}" onchange="App.phIdent('${id}',this.value)" aria-label="Ident-Nr."></label>${m.hq?' <span class="sm mut">(hohe Auflösung)</span>':''}`:m.schildVorschlag?' <span class="sm" style="background:#fff3cd;padding:1px 6px;border-radius:6px">vielleicht Typenschild? (Vorschlag)</span>':''}${hasTag(m,'trafo')?` <select class="pvsel" onchange="App.phStation('${id}',this.value)" aria-label="Station"><option value="">– Station wählen –</option>${Object.keys(TRAFO_ST).map(k=>opt([k,'Station '+k],m.station||'')).join('')}</select>${m.station&&m.stationD!=null?` <span class="sm mut">(automatisch${m.stationQ==='block'?' nach Zeitblock':''}, ca. ${m.stationD} m)</span>`:''}<br><label class="sm">Aufnahmeseite <select class="pvsel" onchange="App.phSeite('${id}',this.value)" aria-label="Aufnahmeseite">${opt(['',photoSide({...m,seiteMan:false})?'Auto ('+photoSide({...m,seiteMan:false})+')':'Auto'],m.seiteMan?side4(m.seite):'')}${SEITEN.map(k=>opt([k,k+' – '+SEITEN_NAME[k]],m.seiteMan?side4(m.seite):'')).join('')}</select></label> <span class="sm mut">${(()=>{const b=m.station&&m.gps?trafoBearing(m,m.station):null;return [b?`Standort ca. ${Math.round(b.d)} m ${SEITEN_ADV[sideOf(b.deg)]} der Station`:'',m.gps&&m.gps.dir!=null?`Blickrichtung ${Math.round(m.gps.dir)}° (${compass8(m.gps.dir)})`:'',m.seiteQ==='block'?`Seite aus Sonne${m.sonne?' ('+m.sonne[0]+'°/'+m.sonne[1]+'° hoch)':''} + Reihenfolge: Foto ${m.seiteNr}/4 ${ANSICHT[(m.seiteNr||1)-1]}, Vorderseite nach ${m.seiteFront}, Sicherheit ${m.seiteConf}${m.seiteDreh&&m.seiteDreh!=='0'?' · Station gedreht '+String(m.seiteDreh).replace('s','° gespiegelt').replace(/^(\d+)$/,'$1°'):''}`:m.seiteQ==='order'?`Seite aus Reihenfolge abgeleitet (${m.seiteQuelle==='Einstellung'?'Einstellung der Station':'Standard S, O, N, W'}): Foto ${m.seiteNr}/${m.seiteN||4}, Start ${m.seiteStart}, ${DIRNAME[m.seiteDir]}${m.seiteConf?' · Licht unsicher ('+m.seiteConf+')':''}`:'',m.trafoDup?'Doppelt (gleiche Aufnahme wie ein anderes Foto) – auf dem Plan nur einmal gezeigt':'',m.trafoHinweis?'⚠ '+m.trafoHinweis:'',m.seiteGps&&m.seiteQ&&!m.seiteMan?`GPS-Seite: ${m.seiteGps}${m.seiteGps!==m.seite?' – weicht von der Reihenfolge-Seite ab (GPS ist ungenau, Seite bleibt)':' ✓ passt'}`:''].filter(Boolean).map(esc).join(' · ')})()}</span>${m.station?reiUi(m):''}`:''}<br><span class="mut">Position: ${esc(srcTxt)}${m.gps&&m.gps.dir!=null?' · Blickrichtung '+Math.round(m.gps.dir)+'°':''}</span></p>
  <div class="btnrow">${ow.href&&ow.k!=='plan'?`<button class="btn sm" onclick="App.closeModal();go('${ow.href}')">${ow.k==='tagebuch'?'Tagebuch öffnen':ow.k==='mangel'?'Mangel öffnen':'Öffnen'}</button>`:''}<button class="btn sm sec" onclick="App.viewPhoto('${id}')">Foto groß</button><button class="btn sm sec" onclick="App.phMove('${id}')">Verschieben</button><button class="btn sm dan" onclick="App.phUnpin('${id}')">Vom Plan entfernen</button>${ow.k==='plan'?`<button class="btn sm dan" onclick="App.phDelete('${id}')">Foto löschen</button>`:''}</div><div class="btnrow"><button class="btn sec blk" onclick="App.closeModal()">Schließen</button></div>`)}
 App.phThema=async(id,t)=>{const m=clone(pmOf(id)||{id});if(t)m.thema=t;else delete m.thema;await pmSave(m);pvPhotoPins();if(m.thema&&PV&&!themaPasst(PV.pl,m)&&PHF.thema)toast('Thema passt nicht zu diesem Plan – Foto wird hier ausgeblendet');};
 App.phMove=id=>{App.closeModal();if(PV.mode!=='foto')pvSetMode('foto');PV.focusPh=id;pvPhotoPins();toast('Kamera-Pin mit dem Finger an die richtige Stelle ziehen')};
@@ -1480,11 +1508,12 @@ function viewSettings(){setHeader('Einstellungen');const s=S.settings;const f=(l
  <div class="card"><h3>Datensicherung</h3><p class="sm">Alle Daten liegen nur in diesem Browser auf diesem Gerät. Sichere regelmäßig und übertrage die Datei so auf andere Geräte (z. B. per Cloud, E-Mail, USB).</p>
  <p class="sm mut">${cnt[0]} Projekte · ${cnt[1]} Kontakte · ${cnt[2]} Tagebucheinträge · ${cnt[3]} Mängel · ${cnt[4]} Aufgaben · ${cnt[5]} Protokolle · ${cnt[6]} Pläne · ${cnt[7]} Zeichnungen/Reihen · ${cnt[8]} Foto-Standorte/-Pins</p><p class="sm mut" id="stinfo"></p>${s.lastExport?`<p class="sm">Letzte Sicherung: ${new Date(s.lastExport).toLocaleString('de-DE')}</p>`:'<p class="hint">Noch keine Sicherung erstellt.</p>'}
  <div class="btnrow"><button class="btn" onclick="App.exportData()">⬇️ Sicherung exportieren (JSON)</button><button class="btn sec" onclick="App.importData('merge')">⬆️ Importieren (zusammenführen)</button><button class="btn sec" onclick="App.importData('replace')">Importieren (ersetzen)</button></div></div>
+ ${syncCard()}
  ${fotoAutoCard()}
  <div class="card"><h3>Wetter automatisch (Bautagebuch)</h3><label class="fld"><span>Wetter beim Anlegen/Datumswechsel automatisch eintragen (Open-Meteo)</span><select data-s="wxAuto" onchange="App.setS(this)">${[['','an (empfohlen)'],['aus','aus']].map(x=>opt(x,s.wxAuto||'')).join('')}</select></label><div class="grid"><label class="fld"><span>Breite (°N)</span><input type="text" inputmode="decimal" data-s="wxLat" value="${esc(s.wxLat||'')}" placeholder="automatisch" onchange="App.setS(this)"></label><label class="fld"><span>Länge (°O)</span><input type="text" inputmode="decimal" data-s="wxLon" value="${esc(s.wxLon||'')}" placeholder="automatisch" onchange="App.setS(this)"></label></div><p class="sm mut">Leer = Standort aus den Foto-GPS-Daten bzw. Passpunkten der Projektpläne. Es werden nur das Datum und auf 0,01° (ca. 1 km) gerundete Koordinaten an open-meteo.com gesendet. Manuell eingetragene Werte werden nie überschrieben.</p></div>
  <div class="card"><h3>Pläne</h3><label class="fld"><span>Auflösung beim Hochladen von Plänen</span><select data-s="planRes" onchange="App.setS(this)">${[['','Standard – 3500 px (empfohlen)'],['hoch','Hoch – 5000 px (schärfer, ca. doppelter Speicher)']].map(x=>opt(x,s.planRes||'')).join('')}</select></label><p class="sm mut">PDF-Seiten werden beim Hochladen in Bilder umgewandelt und offline gespeichert; das Original-PDF wird nicht gespeichert. Große Pläne belegen ca. 0,5–2 MB pro Seite und sind in der Sicherung (JSON) enthalten.</p></div>
  <div class="card"><h3>Fotos & Standort</h3><label class="fld"><span>Standort bei Kamera-Aufnahme</span><select data-s="geoCam" onchange="App.setS(this)">${[['','verwenden, wenn das Foto selbst kein GPS enthält (empfohlen)'],['aus','nicht verwenden']].map(x=>opt(x,s.geoCam||'')).join('')}</select></label><p class="sm mut">GPS-Daten (EXIF) werden beim Hinzufügen aus dem Originalfoto gelesen, bevor es verkleinert wird. Fotos mit Standort erscheinen automatisch als 📷-Pin auf eingemessenen Plänen. Hinweis: Manche Handys entfernen den Standort beim Teilen oder beim Auswählen aus der Galerie.</p></div>
- <div class="card"><h3>Sonstiges</h3><div class="btnrow"><button class="btn sec" onclick="App.loadSample()">Beispieldaten laden</button><button class="btn dan" onclick="App.wipe()">Alle Daten löschen</button></div><p class="sm mut" style="margin-top:12px">Bauleiter-App Version ${VERSION} · Tipp: Im Browser-Menü „Zum Startbildschirm hinzufügen“ wählen, dann startet sie wie eine App.</p></div>`}
+ <div class="card"><h3>Sonstiges</h3><div class="btnrow"><button class="btn sec" onclick="App.loadSample()">Beispieldaten laden</button><button class="btn dan" onclick="App.wipe()">Alle Daten löschen</button></div><p class="sm mut" style="margin-top:12px">Bauleiter-App Version ${VERSION} (neu: ${esc(VERSION_NEU)}) · Tipp: Im Browser-Menü „Zum Startbildschirm hinzufügen“ wählen, dann startet sie wie eine App.</p></div>`}
 App.pickLogo=()=>{const i=$('#fileAny');i.accept='image/*';i.value='';i.onchange=async()=>{const f=i.files[0];if(!f)return;try{S.settings.logo=await fileToImage(f,500,0.92,'image/png');await saveSettings();render()}catch(e){toast(e.message)}};i.click()};
 App.rmLogo=async()=>{delete S.settings.logo;await saveSettings();render()};
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000)}
@@ -1492,14 +1521,14 @@ App.exportData=async()=>{const out={app:'bauleiter-app',version:1,exportedAt:new
  download(new Blob([JSON.stringify(out)],{type:'application/json'}),`bauleiter-sicherung-${todayISO()}.json`);S.settings.lastExport=out.exportedAt;await saveSettings();toast('Sicherung erstellt ('+out.data.photos.length+' Fotos)');render()};
 App.importData=mode=>{const i=$('#fileAny');i.accept='.json,application/json';i.value='';i.onchange=async()=>{const f=i.files[0];if(!f)return;try{const o=JSON.parse(await f.text());if(o.app!=='bauleiter-app'||!o.data)throw new Error('Keine gültige Bauleiter-Sicherung');
  if(mode==='replace'&&o.partial)throw new Error('Diese Datei enthält nur einen Teil der Daten (z. B. nur Pläne). Bitte „Importieren (zusammenführen)“ verwenden – sonst würden alle anderen Daten gelöscht.');
- if(mode==='replace'&&!confirm('ACHTUNG: Alle vorhandenen Daten auf diesem Gerät werden durch die Sicherung ersetzt. Fortfahren?'))return;
+ if(mode==='replace'&&!confirm('ACHTUNG: Alle vorhandenen Daten auf diesem Gerät werden durch die Sicherung ersetzt.'+(SYNC.cfg&&SYNC.cfg.dirName?' (Gemeinsamer Ordner ist verbunden: Daten aus dem Ordner kommen beim nächsten Abgleich wieder dazu.)':'')+' Fortfahren?'))return;
  if(mode==='replace')for(const s of [...DATA,'photos'])await dbClear(s);if(mode==='merge')importKeep(o.data);for(const s of [...DATA,'photos'])await dbPutMany(s,o.data[s]||[]);
  if(o.settings&&(mode==='replace'||!S.settings.company)){S.settings={...o.settings,...(mode==='merge'?S.settings:{})};await saveSettings()}
  photoCache.clear();await loadAll();buildNav();toast('Import abgeschlossen');go('#/')}catch(e){alert('Import fehlgeschlagen: '+e.message)}};i.click()};
 function importKeep(d){ /* Zusammenführen: manuelle Foto-Pins und Plan-Einmessungen auf diesem Gerät nicht überschreiben */
  if(d.photometa)d.photometa=d.photometa.map(n=>{const e=S.photometa.find(x=>x.id===n.id);if(!e)return n;const ep=e.pins||[];return {...n,...e,...(n.thema?{thema:n.thema}:{}),gps:e.gps||n.gps,taken:e.taken||n.taken,pins:[...ep,...(n.pins||[]).filter(p=>!ep.some(q=>q.planId===p.planId&&(q.page||1)===(p.page||1)))]}});
  if(d.plans)d.plans=d.plans.map(n=>{const e=S.plans.find(x=>x.id===n.id);if(!e||!n.pages)return n;return {...n,...(n.phThemen===undefined&&e.phThemen!==undefined?{phThemen:e.phThemen}:{}),pages:n.pages.map((pg,i)=>{const eg=e.pages&&e.pages[i]&&e.pages[i].geo;return eg&&(!pg.geo||!eg.auto)?{...pg,geo:eg}:pg})}})}
-App.wipe=async()=>{if(!confirm('Wirklich ALLE Daten (Projekte, Fotos, Einstellungen) auf diesem Gerät löschen?'))return;if(!confirm('Letzte Warnung: Ohne Sicherung sind die Daten verloren. Löschen?'))return;for(const s of STORES)await dbClear(s);photoCache.clear();await loadAll();buildNav();toast('Alle Daten gelöscht');go('#/')};
+App.wipe=async()=>{if(SYNC.cfg&&SYNC.cfg.dirName){alert('Der gemeinsame Ordner ist verbunden. Löschen auf diesem Gerät würde sonst beim nächsten Abgleich rückgängig gemacht. Bitte zuerst unter „Gemeinsamer Ordner“ die Verbindung trennen.');return}if(!confirm('Wirklich ALLE Daten (Projekte, Fotos, Einstellungen) auf diesem Gerät löschen?'))return;if(!confirm('Letzte Warnung: Ohne Sicherung sind die Daten verloren. Löschen?'))return;for(const s of STORES)await dbClear(s);photoCache.clear();await loadAll();buildNav();toast('Alle Daten gelöscht');go('#/')};
 
 /* ================= Beispieldaten ================= */
 async function mkPhoto(label,hue){const c=document.createElement('canvas');c.width=1200;c.height=900;const x=c.getContext('2d');const g=x.createLinearGradient(0,0,1200,900);g.addColorStop(0,`hsl(${hue},30%,62%)`);g.addColorStop(1,`hsl(${hue+25},28%,32%)`);x.fillStyle=g;x.fillRect(0,0,1200,900);x.strokeStyle='rgba(255,255,255,.22)';x.lineWidth=4;for(let i=0;i<14;i++){x.beginPath();x.moveTo(0,i*75);x.lineTo(1200,i*75+260);x.stroke()}x.fillStyle='rgba(0,0,0,.35)';x.fillRect(0,640,1200,260);x.fillStyle='#fff';x.font='bold 70px sans-serif';x.fillText(label,50,760);x.font='38px sans-serif';x.fillText('Beispielfoto · Bauleiter-App',50,830);return addPhotoData(c.toDataURL('image/jpeg',.8))}
@@ -1579,8 +1608,157 @@ async function faDedupe(){const g=new Map();for(const m of S.photometa){const s=
   for(const m of arr)if(m!==keep&&String(m.id).startsWith('ph_fa_')){await dbDel('photos',m.id);photoCache.delete(m.id);n++}}
  return n}
 {const orig=App.importData;App.importData=mode=>{orig(mode);const i=$('#fileAny');const h=i.onchange;if(!h)return;i.onchange=async(...a)=>{await h.apply(i,a);try{const n=await faDedupe();if(n){toast(n+' doppelte Fotos (aus Foto-Ordner) entfernt');render()}}catch(e){}}}}
-async function boot(){try{db=await openDB();await loadAll()}catch(e){$('#main').innerHTML=`<div class="card"><b>Lokaler Speicher nicht verfügbar.</b><br>${esc(e.message)}<br>Bitte die App nicht im privaten Modus öffnen.</div>`;return}
- setupManifest();buildNav();window.addEventListener('hashchange',render);await render();window.__appReady=true;fotoAutoStart()}
+/* ================= Gemeinsamer Ordner (v1.10) =================
+   Jedes Gerät schreibt NUR seine eigene Datei daten-<Kürzel>.json (alle Daten außer Foto-Binärdateien) und Fotos als einzelne Dateien
+   in den Unterordner fotos/. Beim Abgleich werden alle daten-*.json gelesen und je Datensatz (id) nach updatedAt zusammengeführt.
+   Löschungen laufen über Löschvermerke (deletedAt), damit gelöschte Einträge nicht wiederkommen. Bestehende Daten werden nie verändert,
+   solange kein anderer Stand neuer ist. Ohne Ordnerzugriff (z. B. Handy) arbeitet die App unverändert lokal. */
+Object.assign(SYNC,{cfg:{},busy:false,again:false,timer:null,iv:null,files:new Map(),
+ st:{state:'off',msg:'',users:[],ignored:[],errors:[],conflicts:[],last:'',stats:null}});
+const SY_FSA=typeof window.showDirectoryPicker==='function';
+const SY_INTERVAL=3*60*1000,SY_DEBOUNCE=5000,SY_TOMB_DAYS=365;
+const syNow=()=>new Date().toISOString();
+const syHash=s=>{let h1=0xdeadbeef,h2=0x41c6ce57;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
+ h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return (4294967296*(2097151&h2)+(h1>>>0)).toString(36)};
+const syFmt=iso=>{try{return new Date(iso).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}catch(e){return iso||''}};
+const syKOk=k=>/^[A-Za-z0-9]{1,8}$/.test(k||'');
+const syEnc=id=>String(id).replace(/[^A-Za-z0-9_]/g,c=>'~'+c.codePointAt(0).toString(16)+'~');
+const syDec=n=>n.replace(/~([0-9a-f]+)~/g,(m,h)=>String.fromCodePoint(parseInt(h,16)));
+const syExt={'image/jpeg':'jpg','image/jpg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'};
+const syMime={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif'};
+const syRawPut=(s,o)=>req(s,'readwrite',st=>st.put(o));
+const syRawDel=(s,id)=>req(s,'readwrite',st=>st.delete(id));
+SYNC.touch=function(store){if(!this.cfg.dirName)return;if(store&&!DATA.includes(store)&&store!=='photos')return;clearTimeout(this.timer);this.timer=setTimeout(()=>syncRun(false),SY_DEBOUNCE)};
+SYNC.tombAdd=function(store,id){(this.tombs[store]=this.tombs[store]||{})[id]=syNow();clearTimeout(this.tombT);this.tombT=setTimeout(()=>syTombSave().catch(()=>{}),800)};
+async function syTombSave(){await syRawPut('meta',{id:'tombs',value:SYNC.tombs})}
+async function syLoad(){try{SYNC.cfg=(await faGet('syncCfg'))||{}}catch(e){SYNC.cfg={}}
+ if(!SYNC.cfg.deviceId){SYNC.cfg.deviceId=uid()+uid();try{await faSet('syncCfg',SYNC.cfg)}catch(e){}}
+ try{const t=await dbGet('meta','tombs');SYNC.tombs=(t&&t.value)||{}}catch(e){SYNC.tombs={}}
+ if(SYNC.cfg.dirName)SYNC.st.state='perm'}
+const syCfgSave=()=>faSet('syncCfg',SYNC.cfg);
+const syLabel=(s,r)=>{const t=r.title||r.name||r.firma||(r.date&&('Tagebuch '+r.date))||(r.nr&&('Mangel #'+r.nr))||r.file||r.id;return ({projects:'Projekt',contacts:'Kontakt',diary:'Tagebuch',defects:'Mangel',tasks:'Aufgabe',protocols:'Protokoll',plans:'Plan',annots:'Zeichnung',photometa:'Foto'}[s]||s)+': '+String(t).slice(0,50)};
+function syApplyMem(store,rec){const a=S[store];const i=a.findIndex(x=>x.id===rec.id);const c=structuredClone(rec);if(i>=0){const o=a[i];for(const k of Object.keys(o))delete o[k];Object.assign(o,c)}else a.push(c)}
+function syRemoveMem(store,id){S[store]=S[store].filter(x=>x.id!==id)}
+async function syDirPerm(dir,interactive){let p=await dir.queryPermission({mode:'readwrite'});if(p!=='granted'&&interactive)p=await dir.requestPermission({mode:'readwrite'});return p==='granted'}
+async function syReadFile(name,h){const f=await h.getFile();const c=SYNC.files.get(name);if(c&&c.lm===f.lastModified&&c.size===f.size)return c.obj;
+ const obj=JSON.parse(await f.text());SYNC.files.set(name,{lm:f.lastModified,size:f.size,obj});return obj}
+const syBlob=async d=>{const r=await fetch(d);return r.blob()};
+const syToData=blob=>new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>rej(fr.error);fr.readAsDataURL(blob)});
+/* Kernstück: Zusammenführen eines Stores. local = lokale Datensätze, files = [{k,obj}], tombs = vereinigte Löschvermerke {id:ts}. */
+function syMergeStore(store,local,files,tombs,lastRun){
+ const best=new Map();for(const r of local)best.set(r.id,{rec:r,t:r.updatedAt||'',k:null});
+ for(const f of files){for(const r of (f.obj.data&&f.obj.data[store])||[]){if(!r||r.id==null)continue;const t=r.updatedAt||'';const b=best.get(r.id);if(!b||t>b.t)best.set(r.id,{rec:r,t,k:f.k})}}
+ const localMap=new Map(local.map(r=>[r.id,r]));const upsert=[],del=[],conf=[];
+ for(const [id,b] of best){const tm=tombs[id];const l=localMap.get(id);
+  if(tm&&tm>=b.t){if(l)del.push(id);continue}
+  if(b.k===null)continue;           /* lokaler Stand ist der neueste */
+  if(!l){upsert.push(b);continue}
+  if(b.t>(l.updatedAt||'')){if(l.updatedAt&&(!lastRun||l.updatedAt>lastRun))conf.push({store,id,rec:l,by:b.k});upsert.push(b)}}
+ return {upsert,del,conf}}
+function syMergeTombs(local,files){const out={};const add=(s,id,ts)=>{const o=out[s]=out[s]||{};if(!o[id]||ts>o[id])o[id]=ts};
+ for(const [s,m] of Object.entries(local||{}))for(const [id,ts] of Object.entries(m))add(s,id,ts);
+ for(const f of files)for(const [s,m] of Object.entries(f.obj.tombs||{}))for(const [id,ts] of Object.entries(m||{}))add(s,id,ts);
+ const lim=new Date(Date.now()-SY_TOMB_DAYS*864e5).toISOString();for(const s of Object.keys(out))for(const id of Object.keys(out[s]))if(out[s][id]<lim)delete out[s][id];return out}
+function syUI(){const c=$('#syChip');const st=SYNC.st,on=!!SYNC.cfg.dirName;
+ if(c){c.hidden=!on;const m={ok:'☁ ✓ '+(SYNC.cfg.lastSync?new Date(SYNC.cfg.lastSync).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):''),busy:'☁ …',perm:'☁ Ordner freigeben',err:'☁ ⚠ Fehler',off:'☁'};c.textContent=m[st.state]||'☁';c.title=st.msg||'Gemeinsamer Ordner – tippen zum Abgleichen'}
+ const el=$('#syStatus');if(el)el.innerHTML=syStatusHtml()}
+function syStatusHtml(){const st=SYNC.st,c=SYNC.cfg,b=[];
+ if(!SY_FSA)return '<p class="hint">Auf diesem Gerät/in diesem Browser ist kein Ordnerzugriff möglich (z. B. Handy). Die App arbeitet hier wie bisher lokal. Zum Abgleich bitte am Laptop in Chrome oder Edge öffnen.</p>';
+ if(!c.dirName)return '<p class="sm mut">Noch kein Ordner verbunden.</p>';
+ b.push(`<p class="sm">Ordner: <b>${esc(c.dirName)}</b> · Kürzel: <b>${esc(c.kuerzel||'–')}</b></p>`);
+ b.push(`<p class="sm">${st.state==='busy'?'⏳ Abgleich läuft … '+esc(st.msg||''):st.state==='perm'?'🔒 Der Browser braucht einmal Ihre Freigabe: auf „Jetzt abgleichen“ tippen und „Zulassen“ wählen.':st.state==='err'?'⚠️ Letzter Abgleich fehlgeschlagen.':'✓ Verbunden.'} ${c.lastSync?'Letzter Abgleich: '+syFmt(c.lastSync):'Noch nicht abgeglichen.'}</p>`);
+ if(st.users.length)b.push(`<p class="sm">Gefundene Dateien: ${st.users.map(u=>`<b>${esc(u.k)}</b> (${u.n} Einträge, Stand ${syFmt(u.at)})`).join(' · ')}</p>`);
+ if(st.stats)b.push(`<p class="sm mut">Zuletzt: ${st.stats.in} Einträge übernommen${st.stats.del?', '+st.stats.del+' gelöscht':''}, ${st.stats.phIn} Fotos geladen, ${st.stats.phOut} Fotos in den Ordner geschrieben${st.stats.wrote?', eigene Datei aktualisiert':', eigene Datei unverändert'}.</p>`);
+ if(st.conflicts.length)b.push(`<p class="hint">${st.conflicts.length} Eintrag/Einträge wurden von einem anderen Nutzer überschrieben, obwohl Sie sie gleichzeitig geändert hatten: ${st.conflicts.slice(0,5).map(esc).join('; ')}${st.conflicts.length>5?' …':''} <button class="btn sm sec" onclick="App.syConflicts()">Ihre Versionen sichern</button></p>`);
+ if(st.ignored.length)b.push(`<p class="sm mut">Ignorierte OneDrive-Konfliktkopien (${st.ignored.length}): ${st.ignored.slice(0,4).map(esc).join(', ')}${st.ignored.length>4?' …':''}</p>`);
+ if(st.errors.length)b.push(`<p class="hint">${st.errors.slice(0,4).map(esc).join('<br>')}</p>`);
+ return b.join('')}
+function syncCard(){const c=SYNC.cfg;const on=!!c.dirName;
+ return `<div class="card"><h3>Gemeinsamer Ordner (Zusammenarbeit)</h3>
+ <p class="sm">Mehrere Laptops arbeiten im selben Datenbestand: Jedes Gerät schreibt seine Änderungen automatisch in einen gemeinsamen OneDrive-Ordner (z. B. <b>Schafhöfen BL</b>) und liest die der anderen. Fotos liegen dort im Unterordner <i>fotos</i>. Nur in Chrome/Edge am Laptop; auf dem Handy arbeitet die App wie bisher lokal.</p>
+ ${SY_FSA?`<label class="fld"><span>Mein Kürzel (z. B. DP – pro Person verschieden, nur Buchstaben/Zahlen, max. 8)</span><input id="syK" value="${esc(c.kuerzel||'')}" maxlength="8" onchange="App.sySetK(this.value)"></label>
+ <div class="btnrow"><button class="btn" onclick="App.syConnect()">📁 ${on?'Anderen Ordner verbinden':'Gemeinsamen Ordner verbinden'}</button>${on?'<button class="btn sec" onclick="App.syNow()">🔄 Jetzt abgleichen</button><button class="btn sec" onclick="App.syDisconnect()">Verbindung trennen</button>':''}</div>`:''}
+ <div id="syStatus">${syStatusHtml()}</div></div>`}
+App.sySetK=async v=>{v=(v||'').trim().toUpperCase();if(v&&!syKOk(v)){toast('Kürzel: nur Buchstaben/Zahlen, max. 8 Zeichen');const i=$('#syK');if(i)i.value=SYNC.cfg.kuerzel||'';return}SYNC.cfg.kuerzel=v;await syCfgSave();const i=$('#syK');if(i)i.value=v;toast('Kürzel gespeichert');syUI()};
+App.syConnect=async()=>{if(!SY_FSA){alert('Dieser Browser unterstützt keinen Ordnerzugriff. Bitte Chrome oder Edge am Laptop verwenden.');return}
+ const i=$('#syK');if(i&&i.value.trim())await App.sySetK(i.value);if(!syKOk(SYNC.cfg.kuerzel)){alert('Bitte zuerst Ihr Kürzel eintragen (z. B. DP), dann den Ordner verbinden.');return}
+ try{const h=await window.showDirectoryPicker({id:'bauleiter-gemeinsam',mode:'readwrite'});await faSet('syncDir',h);SYNC.cfg.dirName=h.name;SYNC.cfg.lastRun='';await syCfgSave();SYNC.files.clear();SYNC.st.state='perm';syUI();if(location.hash==='#/einstellungen')render();await syncRun(true)}
+ catch(e){if(e&&e.name!=='AbortError'){toast('Ordner konnte nicht verbunden werden: '+e.message);console.error(e)}}};
+App.syDisconnect=async()=>{if(!confirm('Verbindung zum gemeinsamen Ordner trennen? Die Dateien im Ordner und Ihre Daten bleiben unverändert erhalten.'))return;try{await faSet('syncDir',null)}catch(e){}delete SYNC.cfg.dirName;delete SYNC.cfg.lastSync;await syCfgSave();SYNC.st.state='off';SYNC.st.users=[];SYNC.st.stats=null;SYNC.files.clear();syUI();if(location.hash==='#/einstellungen')render()};
+App.syNow=()=>syncRun(true);
+App.syConflicts=async()=>{const m=await dbGet('meta','conflicts');const list=(m&&m.value)||[];if(!list.length)return toast('Keine Versionen gespeichert');const now=syNow();const data={};for(const x of list){(data[x.store]=data[x.store]||[]).push({...x.rec,updatedAt:now})}
+ download(new Blob([JSON.stringify({app:'bauleiter-app',version:1,partial:true,exportedAt:now,settings:{},data})],{type:'application/json'}),`bauleiter-konflikte-${todayISO()}.json`);toast('Datei gespeichert – mit „Importieren (zusammenführen)“ wiederherstellbar')};
+async function syncRun(interactive){
+ if(!SY_FSA||!SYNC.cfg.dirName){return}
+ if(SYNC.busy){SYNC.again=true;return}
+ SYNC.busy=true;const st=SYNC.st;st.errors=[];st.ignored=[];const prev=st.state;st.state='busy';st.msg='';syUI();
+ const stats={in:0,del:0,phIn:0,phOut:0,wrote:false};let changed=false;const conflicts=[];
+ try{
+  let dir=await faGet('syncDir');if(!dir)throw Object.assign(new Error('Kein Ordner verbunden'),{fatal:true});
+  if(!(await syDirPerm(dir,interactive))){st.state='perm';st.msg='Freigabe nötig';SYNC.busy=false;syUI();return}
+  const k=SYNC.cfg.kuerzel;if(!syKOk(k))throw new Error('Kürzel fehlt (Einstellungen)');
+  const runStart=syNow();
+  /* 1) Dateien im Ordner lesen */
+  const own='daten-'+k+'.json';const names=[];const handles={};
+  for await(const [n,h] of dir.entries()){if(h.kind==='file'&&/^daten-/i.test(n)&&/\.json$/i.test(n)){if(/^daten-[A-Za-z0-9]{1,8}\.json$/.test(n))handles[n]=h;else st.ignored.push(n)}}
+  const files=[];st.users=[];
+  for(const n of Object.keys(handles).sort()){try{const obj=await syReadFile(n,handles[n]);if(!obj||obj.app!=='bauleiter-app'||!obj.data)throw new Error('kein Bauleiter-Datenfile');
+    const kk=n.slice(6,-5);files.push({k:kk,obj,name:n});st.users.push({k:kk,at:obj.writtenAt||'',n:Object.values(obj.data).reduce((a,v)=>a+(v?v.length:0),0)});
+    if(n===own&&obj.deviceId&&obj.deviceId!==SYNC.cfg.deviceId)st.errors.push('Achtung: Das Kürzel „'+k+'“ wird auch auf einem anderen Gerät benutzt. Bitte pro Person/Gerät ein eigenes Kürzel wählen.')}
+   catch(e){st.errors.push(n+': '+(e.message||e)+' (wird beim nächsten Abgleich erneut versucht)')}}
+  /* 2) Datensätze zusammenführen */
+  const tombs=syMergeTombs(SYNC.tombs,files);
+  for(const s of DATA){const local=await dbAll(s);const r=syMergeStore(s,local,files,tombs[s]||{},SYNC.cfg.lastRun);
+   for(const b of r.upsert){await syRawPut(s,b.rec);syApplyMem(s,b.rec);stats.in++;changed=true}
+   for(const id of r.del){await syRawDel(s,id);syRemoveMem(s,id);stats.del++;changed=true}
+   for(const c of r.conf)conflicts.push(c)}
+  SYNC.tombs=tombs;await syTombSave();
+  /* 3) Fotos: Löschungen übernehmen, fehlende laden, neue schreiben */
+  let fdir=null;try{fdir=await dir.getDirectoryHandle('fotos',{create:true})}catch(e){st.errors.push('Unterordner fotos: '+e.message)}
+  if(fdir){
+   const inFolder=new Map();for await(const [n,h] of fdir.entries()){if(h.kind!=='file')continue;const m=/^([A-Za-z0-9_~]+)\.(jpg|png|webp|gif)$/i.exec(n);if(m)inFolder.set(syDec(m[1]),{h,ext:m[2].toLowerCase()});else if(!/^\./.test(n))st.ignored.push('fotos/'+n)}
+   const keys=new Set(await req('photos','readonly',s=>s.getAllKeys()));const pt=tombs.photos||{};
+   for(const id of keys)if(pt[id]){await syRawDel('photos',id);photoCache.delete(id);keys.delete(id);changed=true}
+   let n=0;const total=[...inFolder.keys()].filter(id=>!keys.has(id)&&!pt[id]).length;
+   for(const [id,f] of inFolder){if(keys.has(id)||pt[id])continue;
+    try{const file=await f.h.getFile();const data=await syToData(new Blob([file],{type:syMime[f.ext]}));await syRawPut('photos',{id,data,createdAt:syNow(),fromShared:true});keys.add(id);stats.phIn++;changed=true}
+    catch(e){st.errors.push('Foto '+id+': '+(e.message||e))}
+    n++;if(n%10===0){st.msg=`Fotos laden ${n}/${total}`;syUI();await new Promise(r=>setTimeout(r,0))}}
+   let w=0;for(const id of keys){if(inFolder.has(id))continue;
+    try{const p=await dbGet('photos',id);if(!p||typeof p.data!=='string'||!p.data.startsWith('data:'))continue;const mt=/^data:([^;,]+)/.exec(p.data);const ext=syExt[mt&&mt[1]];if(!ext)continue;
+     const blob=await syBlob(p.data);const fh=await fdir.getFileHandle(syEnc(id)+'.'+ext,{create:true});const wr=await fh.createWritable();await wr.write(blob);await wr.close();stats.phOut++}
+    catch(e){st.errors.push('Foto '+id+' schreiben: '+(e.message||e))}
+    w++;if(w%10===0){st.msg=`Fotos schreiben ${w}`;syUI();await new Promise(r=>setTimeout(r,0))}}
+  }
+  /* 4) Eigene Datei schreiben (nur bei Änderung) */
+  const data={};for(const s of DATA)data[s]=(await dbAll(s)).sort((a,b)=>String(a.id)<String(b.id)?-1:1);
+  const ds=JSON.stringify(data),ts=JSON.stringify(tombs),hash=syHash(ds+ts);
+  const ownF=files.find(f=>f.name===own);
+  if(!ownF||ownF.obj.hash!==hash){
+   const hdr=JSON.stringify({app:'bauleiter-app',format:'gemeinsam-1',appVersion:VERSION,kuerzel:k,deviceId:SYNC.cfg.deviceId,writtenAt:syNow(),hash});
+   const text=hdr.slice(0,-1)+',"data":'+ds+',"tombs":'+ts+'}';
+   const fh=await dir.getFileHandle(own,{create:true});const wr=await fh.createWritable();await wr.write(text);await wr.close();stats.wrote=true;SYNC.files.delete(own);
+   const i=st.users.findIndex(u=>u.k===k);const u={k,at:syNow(),n:Object.values(data).reduce((a,v)=>a+v.length,0)};if(i>=0)st.users[i]=u;else st.users.push(u)}
+  /* 5) Konflikte sichern, Status */
+  if(conflicts.length){const m=await dbGet('meta','conflicts');const list=((m&&m.value)||[]).concat(conflicts.map(c=>({store:c.store,rec:c.rec,at:runStart,by:c.by}))).slice(-60);await syRawPut('meta',{id:'conflicts',value:list});
+   st.conflicts=conflicts.map(c=>syLabel(c.store,c.rec)+' (von '+c.by+')')}else st.conflicts=[];
+  SYNC.cfg.lastSync=syNow();SYNC.cfg.lastRun=runStart;await syCfgSave();
+  st.stats=stats;st.state=st.errors.length&&!stats.wrote&&!files.length?'err':'ok';st.msg=st.errors[0]||'';
+  try{const n=await faDedupe();if(n)changed=true}catch(e){}
+  if(changed)syRefresh(stats)
+ }catch(e){console.error('Abgleich',e);st.state=e&&e.name==='NotAllowedError'?'perm':'err';st.errors.push(e&&e.name==='NotFoundError'?'Ordner nicht gefunden – bitte neu verbinden.':(e&&e.message)||String(e));st.msg=st.errors[0]}
+ finally{SYNC.busy=false;syUI();if(SYNC.again){SYNC.again=false;setTimeout(()=>syncRun(false),1500)}}}
+function syRefresh(stats){if(stats.in||stats.del||stats.phIn)toast(`Gemeinsamer Ordner: ${stats.in} Einträge, ${stats.phIn} Fotos aktualisiert`);
+ const idle=!DRAFT&&!MD&&$('#modal').classList.contains('hidden')&&!/\/plan\/|\/neu|bearbeiten|einstellungen/.test(location.hash);
+ if(idle)render().catch(()=>{})}
+function syStart(){
+ if(!document.getElementById('syChip')){const b=document.createElement('button');b.id='syChip';b.className='hbtn';b.hidden=true;b.style.fontSize='12px';b.style.minHeight='34px';b.onclick=()=>syncRun(true);$('#top').insertBefore(b,$('#topActions'))}
+ syUI();if(!SYNC.cfg.dirName)return;
+ syncRun(false);clearInterval(SYNC.iv);SYNC.iv=setInterval(()=>{if(document.visibilityState==='visible')syncRun(false)},SY_INTERVAL);
+ document.addEventListener('visibilitychange',()=>{if(!SYNC.cfg.dirName)return;if(document.visibilityState==='hidden')syncRun(false);else if(!SYNC.cfg.lastSync||Date.now()-new Date(SYNC.cfg.lastSync)>30000)syncRun(false)})}
+
+async function boot(){try{db=await openDB();await loadAll();await syLoad()}catch(e){$('#main').innerHTML=`<div class="card"><b>Lokaler Speicher nicht verfügbar.</b><br>${esc(e.message)}<br>Bitte die App nicht im privaten Modus öffnen.</div>`;return}
+ setupManifest();buildNav();window.addEventListener('hashchange',render);await render();window.__appReady=true;fotoAutoStart();syStart()}
 boot();
 </script>
 <!-- pdf.js 3.11.174 (Mozilla, Apache-2.0), gzip+base64, wird nur beim Hochladen eines PDF-Plans entpackt -->
